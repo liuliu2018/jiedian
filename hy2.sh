@@ -6,6 +6,7 @@ set -eu
 # Hysteria 2 独立安装脚本
 # 支持 Alpine / Debian / Ubuntu / 常见 Linux
 # 服务：OpenRC / systemd
+# 密码：自动生成 / 手动输入
 # ==========================================
 
 [ "$(id -u)" -eq 0 ] || {
@@ -124,8 +125,75 @@ while true; do
     esac
 done
 
-# 生成强随机密码
-PASSWORD=$(openssl rand -hex 24)
+# ==========================================
+# HY2 密码设置：自动生成 / 手动输入
+# ==========================================
+
+echo ""
+echo "请选择 HY2 认证密码设置方式："
+echo "1. 自动生成随机密码（默认，48位）"
+echo "2. 手动输入密码"
+
+printf "请输入选项 [1]: "
+read -r PASSWORD_MODE </dev/tty
+PASSWORD_MODE=${PASSWORD_MODE:-1}
+
+case "$PASSWORD_MODE" in
+    1)
+        PASSWORD=$(openssl rand -hex 24)
+        echo ">>> 已自动生成随机密码。"
+        ;;
+    2)
+        while true; do
+            printf "请输入 HY2 连接密码："
+            stty -echo </dev/tty
+            if ! IFS= read -r PASSWORD </dev/tty; then
+                stty echo </dev/tty
+                echo ""
+                echo "错误：读取密码失败。"
+                exit 1
+            fi
+            stty echo </dev/tty
+            echo ""
+
+            if [ -z "$PASSWORD" ]; then
+                echo "密码不能为空，请重新输入。"
+                continue
+            fi
+
+            if printf '%s' "$PASSWORD" | grep -q '[[:cntrl:]]'; then
+                echo "密码不能包含控制字符，请重新输入。"
+                continue
+            fi
+
+            break
+        done
+        echo ">>> 已使用手动输入的密码。"
+        ;;
+    *)
+        echo "错误：无效选项，请输入 1 或 2。"
+        exit 1
+        ;;
+esac
+
+# ==========================================
+# YAML 字符串转义
+# ==========================================
+
+# 将密码安全转换为 YAML 双引号字符串
+yaml_quote() {
+    printf '"'
+    printf '%s' "$1" | awk '
+    {
+        gsub(/\\/, "\\\\")
+        gsub(/"/, "\\\"")
+        gsub(/\t/, "\\t")
+        printf "%s", $0
+    }'
+    printf '"'
+}
+
+PASSWORD_YAML=$(yaml_quote "$PASSWORD")
 
 # 检测 CPU 架构
 RAW_ARCH=$(uname -m)
@@ -168,7 +236,10 @@ fi
 install -d -m 755 /usr/local/bin /etc/hysteria
 install -m 755 "$TMP_FILE" /usr/local/bin/hysteria
 
+# ==========================================
 # 生成配置
+# ==========================================
+
 echo ">>> 生成 HY2 配置..."
 
 cat > /etc/hysteria/config.yaml <<EOF
@@ -181,7 +252,7 @@ acme:
 
 auth:
   type: password
-  password: "${PASSWORD}"
+  password: ${PASSWORD_YAML}
 EOF
 
 chmod 600 /etc/hysteria/config.yaml
@@ -246,7 +317,10 @@ if [ -z "$SERVER_IP" ]; then
     SERVER_IP="请自行确认公网 IP"
 fi
 
+# ==========================================
 # 输出节点信息
+# ==========================================
+
 echo ""
 echo "=========================================="
 echo "       Hysteria 2 安装完成"
@@ -263,6 +337,7 @@ echo "HY2 节点链接："
 echo "hysteria2://${PASSWORD}@${DOMAIN}:${PORT}/?sni=${DOMAIN}#HY2"
 echo "=========================================="
 
+echo ""
 echo "请确认以下端口已放行："
 echo "TCP 80：用于 ACME HTTP 证书验证"
 echo "UDP $PORT：用于 Hysteria 2 连接"
