@@ -1,4 +1,3 @@
-
 #!/bin/sh
 set -eu
 
@@ -6,6 +5,7 @@ set -eu
 # Hysteria 2 独立安装脚本
 # 支持 Alpine / Debian / Ubuntu / 常见 Linux
 # 服务：OpenRC / systemd
+# 证书：ACME 自动申请 / 已有证书目录
 # 密码：自动生成 / 手动输入
 # ==========================================
 
@@ -77,8 +77,8 @@ case "$PKG" in
         ;;
 esac
 
-# 输入域名
-printf "请输入已解析到本机公网 IP 的域名："
+# 输入域名（用于 SNI / 节点链接 / 证书匹配）
+printf "请输入域名（用于 SNI 与节点链接）："
 read -r DOMAIN </dev/tty
 
 if [ -z "$DOMAIN" ]; then
@@ -94,14 +94,124 @@ case "$DOMAIN" in
         ;;
 esac
 
-# 输入邮箱
-printf "请输入证书申请邮箱："
-read -r EMAIL </dev/tty
+# ==========================================
+# TLS 证书设置：ACME 自动申请 / 已有证书目录
+# ==========================================
 
-if [ -z "$EMAIL" ] || ! printf '%s' "$EMAIL" | grep -Eq '^[^ @]+@[^ @]+\.[^ @]+$'; then
-    echo "错误：邮箱格式不正确。"
-    exit 1
-fi
+echo ""
+echo "请选择 TLS 证书方式："
+echo "1. ACME 自动申请（默认，需公网 80 端口可访问）"
+echo "2. 使用已有证书目录（适合动态域名证书 / 已有本地证书）"
+
+printf "请输入选项 [1]: "
+read -r CERT_MODE </dev/tty
+CERT_MODE=${CERT_MODE:-1}
+
+EMAIL=""
+CERT_FILE=""
+KEY_FILE=""
+CERT_DIR=""
+
+prompt_file_path() {
+    _prompt="$1"
+    _var_name="$2"
+    while true; do
+        printf "%s" "$_prompt"
+        read -r _path </dev/tty
+        if [ -z "$_path" ]; then
+            echo "路径不能为空，请重新输入。"
+            continue
+        fi
+        if [ ! -r "$_path" ] || [ -d "$_path" ]; then
+            echo "文件不存在或不可读：$_path"
+            continue
+        fi
+        eval "$_var_name=\$_path"
+        break
+    done
+}
+
+find_in_dir() {
+    _dir="$1"
+    shift
+    for _name in "$@"; do
+        if [ -r "$_dir/$_name" ] && [ -f "$_dir/$_name" ]; then
+            printf '%s\n' "$_dir/$_name"
+            return 0
+        fi
+    done
+    return 1
+}
+
+case "$CERT_MODE" in
+    1)
+        while true; do
+            printf "请输入证书申请邮箱："
+            read -r EMAIL </dev/tty
+
+            if [ -z "$EMAIL" ] || ! printf '%s' "$EMAIL" | grep -Eq '^[^ @]+@[^ @]+\.[^ @]+$'; then
+                echo "邮箱格式不正确，请重新输入。"
+                continue
+            fi
+            break
+        done
+        ;;
+    2)
+        while true; do
+            printf "请输入证书所在目录路径："
+            read -r CERT_DIR </dev/tty
+            CERT_DIR=${CERT_DIR%/}
+
+            if [ -z "$CERT_DIR" ] || [ ! -d "$CERT_DIR" ]; then
+                echo "目录不存在或不是有效目录，请重新输入。"
+                continue
+            fi
+
+            CERT_FILE=$(find_in_dir "$CERT_DIR" \
+                "fullchain.pem" \
+                "fullchain.cer" \
+                "${DOMAIN}.fullchain.cer" \
+                "${DOMAIN}.fullchain.pem" \
+                "cert.pem" \
+                "${DOMAIN}.cer" \
+                "${DOMAIN}.crt" \
+                "certificate.crt" \
+                "certificate.pem" || true)
+
+            KEY_FILE=$(find_in_dir "$CERT_DIR" \
+                "privkey.pem" \
+                "privkey.key" \
+                "${DOMAIN}.key" \
+                "key.pem" \
+                "private.key" \
+                "private.pem" || true)
+
+            if [ -n "$CERT_FILE" ] && [ -n "$KEY_FILE" ]; then
+                echo ">>> 已在目录中找到证书文件："
+                echo "    证书：$CERT_FILE"
+                echo "    私钥：$KEY_FILE"
+                printf "是否使用以上自动匹配的文件？[Y/n]: "
+                read -r USE_AUTO </dev/tty
+                USE_AUTO=${USE_AUTO:-Y}
+                case "$USE_AUTO" in
+                    [Yy]*)
+                        break
+                        ;;
+                esac
+            else
+                echo ">>> 未在目录中自动识别出完整的证书和私钥文件，请手动指定文件路径。"
+            fi
+
+            prompt_file_path "请输入证书文件路径（如 fullchain.pem / cert.pem）：" CERT_FILE
+            prompt_file_path "请输入私钥文件路径（如 privkey.pem / key.pem）：" KEY_FILE
+            break
+        done
+        ;;
+    *)
+        echo "错误：无效选项，请输入 1 或 2。"
+        exit 1
+        ;;
+esac
 
 # 输入 UDP 端口
 DEFAULT_PORT=443
@@ -180,7 +290,6 @@ esac
 # YAML 字符串转义
 # ==========================================
 
-# 将密码安全转换为 YAML 双引号字符串
 yaml_quote() {
     printf '"'
     printf '%s' "$1" | awk '
@@ -194,6 +303,8 @@ yaml_quote() {
 }
 
 PASSWORD_YAML=$(yaml_quote "$PASSWORD")
+CERT_YAML=$(yaml_quote "$CERT_FILE")
+KEY_YAML=$(yaml_quote "$KEY_FILE")
 
 # 检测 CPU 架构
 RAW_ARCH=$(uname -m)
@@ -242,18 +353,32 @@ install -m 755 "$TMP_FILE" /usr/local/bin/hysteria
 
 echo ">>> 生成 HY2 配置..."
 
-cat > /etc/hysteria/config.yaml <<EOF
+if [ "$CERT_MODE" = "2" ]; then
+    cat > /etc/hysteria/config.yaml <<EOF
+listen: :${PORT}
+
+tls:
+  cert: ${CERT_YAML}
+  key: ${KEY_YAML}
+
+auth:
+  type: password
+  password: ${PASSWORD_YAML}
+EOF
+else
+    cat > /etc/hysteria/config.yaml <<EOF
 listen: :${PORT}
 
 acme:
   domains:
-    - ${DOMAIN}
+- ${DOMAIN}
   email: ${EMAIL}
 
 auth:
   type: password
   password: ${PASSWORD_YAML}
 EOF
+fi
 
 chmod 600 /etc/hysteria/config.yaml
 
@@ -330,7 +455,13 @@ echo "公网 IP：    $SERVER_IP"
 echo "UDP 端口：   $PORT"
 echo "协议：       Hysteria 2"
 echo "密码：       $PASSWORD"
-echo "TLS：        ACME 自动申请"
+if [ "$CERT_MODE" = "2" ]; then
+    echo "TLS：        本地证书目录 ($CERT_DIR)"
+    echo "证书文件：   $CERT_FILE"
+    echo "私钥文件：   $KEY_FILE"
+else
+    echo "TLS：        ACME 自动申请 ($EMAIL)"
+fi
 echo "服务管理：   $SERVICE_MANAGER"
 echo "------------------------------------------"
 echo "HY2 节点链接："
@@ -339,7 +470,9 @@ echo "=========================================="
 
 echo ""
 echo "请确认以下端口已放行："
-echo "TCP 80：用于 ACME HTTP 证书验证"
+if [ "$CERT_MODE" = "1" ]; then
+    echo "TCP 80：用于 ACME HTTP 证书验证"
+fi
 echo "UDP $PORT：用于 Hysteria 2 连接"
 
 echo ""
