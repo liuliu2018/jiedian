@@ -122,7 +122,7 @@ prompt_file_path() {
             echo "路径不能为空，请重新输入。"
             continue
         fi
-        if [ ! -r "$_path" ] || [ -d "$_path" ]; then
+        if [ ! -r "$_path" ] \vert{}\vert{} [ -d "$_path" ]; then
             echo "文件不存在或不可读：$_path"
             continue
         fi
@@ -149,7 +149,7 @@ case "$CERT_MODE" in
             printf "请输入证书申请邮箱："
             read -r EMAIL </dev/tty
 
-            if [ -z "$EMAIL" ] || ! printf '%s' "$EMAIL" | grep -Eq '^[^ @]+@[^ @]+\.[^ @]+$'; then
+            if [ -z "$EMAIL" ] || ! printf '%s' "$EMAIL" \vert{} grep -Eq '^[^ @]+@[^ @]+\.[^ @]+$'; then
                 echo "邮箱格式不正确，请重新输入。"
                 continue
             fi
@@ -162,7 +162,7 @@ case "$CERT_MODE" in
             read -r CERT_DIR </dev/tty
             CERT_DIR=${CERT_DIR%/}
 
-            if [ -z "$CERT_DIR" ] || [ ! -d "$CERT_DIR" ]; then
+            if [ -z "$CERT_DIR" ] \vert{}\vert{} [ ! -d "$CERT_DIR" ]; then
                 echo "目录不存在或不是有效目录，请重新输入。"
                 continue
             fi
@@ -305,6 +305,7 @@ yaml_quote() {
 PASSWORD_YAML=$(yaml_quote "$PASSWORD")
 CERT_YAML=$(yaml_quote "$CERT_FILE")
 KEY_YAML=$(yaml_quote "$KEY_FILE")
+EMAIL_YAML=$(yaml_quote "$EMAIL")
 
 # 检测 CPU 架构
 RAW_ARCH=$(uname -m)
@@ -371,8 +372,8 @@ listen: :${PORT}
 
 acme:
   domains:
-- ${DOMAIN}
-  email: ${EMAIL}
+    - ${DOMAIN}
+  email: ${EMAIL_YAML}
 
 auth:
   type: password
@@ -455,31 +456,4 @@ echo "公网 IP：    $SERVER_IP"
 echo "UDP 端口：   $PORT"
 echo "协议：       Hysteria 2"
 echo "密码：       $PASSWORD"
-if [ "$CERT_MODE" = "2" ]; then
-    echo "TLS：        本地证书目录 ($CERT_DIR)"
-    echo "证书文件：   $CERT_FILE"
-    echo "私钥文件：   $KEY_FILE"
-else
-    echo "TLS：        ACME 自动申请 ($EMAIL)"
-fi
-echo "服务管理：   $SERVICE_MANAGER"
-echo "------------------------------------------"
-echo "HY2 节点链接："
-echo "hysteria2://${PASSWORD}@${DOMAIN}:${PORT}/?sni=${DOMAIN}#HY2"
-echo "=========================================="
-
-echo ""
-echo "请确认以下端口已放行："
-if [ "$CERT_MODE" = "1" ]; then
-    echo "TCP 80：用于 ACME HTTP 证书验证"
-fi
-echo "UDP $PORT：用于 Hysteria 2 连接"
-
-echo ""
-echo ">>> 服务状态："
-
-if [ "$SERVICE_MANAGER" = "systemd" ]; then
-    systemctl --no-pager --full status hysteria-server || true
-else
-    rc-service hysteria-server status || true
-fi
+if [ "$CERT_MODE" =
