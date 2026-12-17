@@ -107,6 +107,7 @@ printf "请输入选项 [1]: "
 read -r CERT_MODE </dev/tty
 CERT_MODE=${CERT_MODE:-1}
 
+DEFAULT_EMAIL="admin@gmail.com"
 EMAIL=""
 CERT_FILE=""
 KEY_FILE=""
@@ -122,7 +123,7 @@ prompt_file_path() {
             echo "路径不能为空，请重新输入。"
             continue
         fi
-        if [ ! -r "$_path" ] \vert{}\vert{} [ -d "$_path" ]; then
+        if [ ! -r "$_path" ] || [ -d "$_path" ]; then
             echo "文件不存在或不可读：$_path"
             continue
         fi
@@ -143,13 +144,34 @@ find_in_dir() {
     return 1
 }
 
+TAB=$(printf '\t')
+
+is_valid_email() {
+    case "$1" in
+        *@*.*)
+            case "$1" in
+                *" "*|*"${TAB}"*|@*|*@*@*|*..*|*.@*|*@.*|*.|*@)
+                    return 1
+                    ;;
+                *)
+                    return 0
+                    ;;
+            esac
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 case "$CERT_MODE" in
     1)
         while true; do
-            printf "请输入证书申请邮箱："
+            printf "请输入证书申请邮箱 (默认: %s): " "$DEFAULT_EMAIL"
             read -r EMAIL </dev/tty
+            EMAIL=${EMAIL:-$DEFAULT_EMAIL}
 
-            if [ -z "$EMAIL" ] || ! printf '%s' "$EMAIL" \vert{} grep -Eq '^[^ @]+@[^ @]+\.[^ @]+$'; then
+            if [ -z "$EMAIL" ] || ! is_valid_email "$EMAIL"; then
                 echo "邮箱格式不正确，请重新输入。"
                 continue
             fi
@@ -162,7 +184,7 @@ case "$CERT_MODE" in
             read -r CERT_DIR </dev/tty
             CERT_DIR=${CERT_DIR%/}
 
-            if [ -z "$CERT_DIR" ] \vert{}\vert{} [ ! -d "$CERT_DIR" ]; then
+            if [ -z "$CERT_DIR" ] || [ ! -d "$CERT_DIR" ]; then
                 echo "目录不存在或不是有效目录，请重新输入。"
                 continue
             fi
@@ -327,8 +349,10 @@ esac
 DOWNLOAD_URL="https://download.hysteria.network/app/latest/hysteria-linux-${HY2_ARCH}"
 
 TMP_FILE=$(mktemp)
-trap 'rm -f "$TMP_FILE"' EXIT
-trap 'exit 1' HUP INT TERM
+cleanup() {
+    rm -f "$TMP_FILE"
+}
+trap cleanup EXIT HUP INT TERM
 
 echo ">>> 下载 Hysteria 2：$DOWNLOAD_URL"
 
@@ -456,4 +480,31 @@ echo "公网 IP：    $SERVER_IP"
 echo "UDP 端口：   $PORT"
 echo "协议：       Hysteria 2"
 echo "密码：       $PASSWORD"
-if [ "$CERT_MODE" =
+if [ "$CERT_MODE" = "2" ]; then
+    echo "TLS：        本地证书目录 ($CERT_DIR)"
+    echo "证书文件：   $CERT_FILE"
+    echo "私钥文件：   $KEY_FILE"
+else
+    echo "TLS：        ACME 自动申请 ($EMAIL)"
+fi
+echo "服务管理：   $SERVICE_MANAGER"
+echo "------------------------------------------"
+echo "HY2 节点链接："
+echo "hysteria2://${PASSWORD}@${DOMAIN}:${PORT}/?sni=${DOMAIN}#HY2"
+echo "=========================================="
+
+echo ""
+echo "请确认以下端口已放行："
+if [ "$CERT_MODE" = "1" ]; then
+    echo "TCP 80：用于 ACME HTTP 证书验证"
+fi
+echo "UDP $PORT：用于 Hysteria 2 连接"
+
+echo ""
+echo ">>> 服务状态："
+
+if [ "$SERVICE_MANAGER" = "systemd" ]; then
+    systemctl --no-pager --full status hysteria-server || true
+else
+    rc-service hysteria-server status || true
+fi
